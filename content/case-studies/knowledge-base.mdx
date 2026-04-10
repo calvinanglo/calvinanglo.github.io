@@ -1,0 +1,53 @@
+---
+title: Knowledge Base
+summary: Dev-focused second brain with hybrid search and cited RAG answers across my own notes.
+published: 2026-03-15
+tech: [Next.js 16, pgvector, Voyage AI, Anthropic SDK, Stripe]
+---
+
+## What it is
+
+A personal knowledge base with MDX posts, hybrid search, and an "ask the library" feature that answers questions from my own notes with inline citations. Built to replace a 2022 PHP blog that was hurting my portfolio more than helping.
+
+## Three things a senior engineer should grill me on
+
+### 1. Why hybrid search, and why RRF?
+
+Pure semantic search is great for intent but misses exact tokens — function names, error codes, Postgres operators. I need `ST_DWithin` to hit the exact post even if the phrasing is weird. So I run two queries in parallel:
+
+- **Lexical**: `tsvector` weighted `A/B/C` across title/excerpt/body, `websearch_to_tsquery`.
+- **Semantic**: pgvector HNSW over 1024-dim Voyage `voyage-3` embeddings.
+
+Then I fuse with **Reciprocal Rank Fusion** (k=60). RRF scores by rank position, not raw score, which means I can swap embedding models without re-tuning score calibration. That's a big deal when Voyage ships `voyage-4` and I want to A/B test.
+
+### 2. Walk me through the RAG retrieval pipeline
+
+```
+user question
+  → rate limit (20/min/user)
+  → atomic quota deduction (deduct_ai_credit RPC)
+  → embed question with voyage-3 input_type=query
+  → match_post_chunks(embedding, 8, 0.6, caller_tier)
+  → build system prompt with ephemeral cache_control
+  → Anthropic stream → SSE passthrough
+```
+
+The critical detail: `match_post_chunks` is a `SECURITY DEFINER` Postgres function. Premium-tier chunks are gated inside the function's `WHERE` clause on the `caller_tier` argument. The server looks up tier from the authenticated session before calling the RPC — clients cannot forge `'pro'` because they don't control what the server passes.
+
+### 3. How do I stop free users from burning my API bill?
+
+Three layers:
+
+1. **Burst limit** in `proxy.ts`: 20 req/min per user, in-memory `Map`.
+2. **Atomic monthly quota**: `deduct_ai_credit(user_id, amount)` Postgres function with `SELECT FOR UPDATE`, same pattern as ApplyAgent's `deduct_credits`. Concurrent requests cannot race past the limit.
+3. **Feature flag kill switch** via PostHog — if cost spikes, I can disable `/ask` without a deploy.
+
+## Chunking strategy
+
+Heading-aware splitter: walk `#`/`##`/`###` boundaries, then sliding-window any section that exceeds ~500 tokens, with 50-token overlap so queries that straddle a window boundary still hit context. Heading path is stored alongside each chunk so citations can show `Post > Section > Subsection`.
+
+## What's on the roadmap
+
+- Offload embedding to Supabase Edge Functions so the write path returns in <100ms.
+- Add a reranker (Cohere / Voyage) between retrieval and generation.
+- Ship a CLI that syncs posts from a local `~/notes/` directory.

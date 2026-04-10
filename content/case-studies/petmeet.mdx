@@ -1,0 +1,43 @@
+---
+title: PetMeet
+summary: Tinder-for-pets MVP with PostGIS matching, Supabase Realtime chat, and Web Push.
+published: 2026-04-01
+tech: [Next.js 16, PostGIS, Supabase Realtime, Web Push, Stripe]
+---
+
+## What it is
+
+A mobile-first PWA where pet owners swipe on potential playmates for their pets. Auth, multi-photo upload, location-based candidate ranking, mutual-match creation, live chat, and push notifications — the whole MVP.
+
+## Three talking points
+
+### 1. How does the swipe deck avoid N+1 on 50 candidates?
+
+`get_swipe_candidates(pet_id, limit)` is a single Postgres function that joins `pets` + `profiles`, filters with `ST_DWithin(location, target_location, radius_km * 1000)`, excludes already-swiped pets with `NOT EXISTS`, and scores in SQL:
+
+```sql
+score = species_match_weight
+      + energy_level_proximity
+      + (1 - distance_km / radius_km)
+```
+
+A GiST index on `profiles.location` makes the radius query O(log n). Twenty pre-ranked candidates come back per request — no N+1, no client-side scoring, and no round-trips.
+
+### 2. Matching → chat → push, end to end
+
+Swipes trigger a `check_for_match` function that looks for the opposite swipe. If it exists, it canonicalizes the two pet IDs (`pet_a_id < pet_b_id`) and inserts into `matches` with `ON CONFLICT DO NOTHING`. The canonical ordering is what makes the matches table naturally deduped — no `upsert` gymnastics.
+
+The chat client subscribes to `postgres_changes` filtered by `match_id`. **RLS enforces participants-only on the stream** — I don't do any server-side filtering. If your `auth.uid()` isn't in the match, you can't see events. Period.
+
+Push notifications come from a Supabase database webhook on match insert → `/api/push/send` → web-push VAPID.
+
+### 3. Moderation without cascading cleanup
+
+Reports are a first-class row with a state machine: `open → reviewing → actioned/dismissed`. Admin RLS policy checks `profiles.role in ('admin','moderator')`, so the admin queue query *literally cannot* return anything to a non-admin — it's enforced at the database layer, not the application.
+
+Banning sets `profiles.banned_at`, and `get_swipe_candidates` filters on `banned_at is null`. A banned user atomically vanishes from everyone's deck without any cascading cleanup job.
+
+## Known limits
+
+- iOS Web Push only works if the user installs the PWA. Documented in the onboarding.
+- Supabase free tier caps at 500MB — fine for demo scale. At 1M+ messages I'd archive cold matches to S3.

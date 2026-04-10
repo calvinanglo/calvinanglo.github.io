@@ -1,0 +1,32 @@
+/node_modules
+/.next/
+/out/
+/build
+next-env.d.ts
+*.tsbuildinfo
+
+# env
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# testing
+/coverage
+/playwright-report
+/test-results
+
+# editor / OS
+.DS_Store
+.vscode/
+.idea/
+
+# agent artifacts — never commit
+CLAUDE.md
+AGENTS.md
+.claude/
+.cursor/
+.aider*
+
+# vercel
+.vercel

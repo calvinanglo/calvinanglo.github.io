@@ -1,0 +1,44 @@
+---
+title: ApplyAgent
+summary: AI job-search command center for IT and security professionals in Canada.
+published: 2026-02-01
+tech: [Next.js 16, React 19, Supabase, Anthropic SDK, Stripe, Vercel]
+---
+
+## What it is
+
+ApplyAgent is a production SaaS that helps IT and security professionals evaluate job postings, generate tailored resumes, and track applications end-to-end. It's live at [applyagent.ca](https://applyagent.ca).
+
+## Architecture highlights
+
+### Streaming RAG evaluation
+
+The `/api/evaluate` route streams Server-Sent Events from Anthropic's SDK with ephemeral prompt caching — the cache discount kicks in on repeat questions against the same job posting. First-token latency is under 500ms on a warm cache.
+
+```ts
+ai.messages.create({
+  stream: true,
+  system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
+  messages: [...]
+})
+```
+
+### Atomic credit metering
+
+Free users get N evaluations per month. To prevent concurrent requests from racing past the quota, deduction happens inside a Postgres function:
+
+```sql
+select monthly_credits_used from profiles where id = p_user_id for update;
+-- compute new balance, update, return result
+```
+
+`SELECT FOR UPDATE` serializes the row against concurrent transactions. No race, no over-spend.
+
+### Stripe webhook idempotency
+
+Every incoming event is upserted into `stripe_events` with `onConflict: 'id', ignoreDuplicates: true`. If Stripe replays a delivery (common during deploy windows), the upsert is a no-op and the handler returns immediately with `duplicate: true`.
+
+## What I'd do differently
+
+- The in-memory rate limiter is tied to a single Vercel instance — fine for current scale, but I'd front it with Redis before crossing ~10 rps sustained.
+- Embeddings are computed synchronously on publish. A queue (Trigger.dev) would keep the write path snappy.
